@@ -7,7 +7,7 @@ import re
 ERROR = "invalid role access"
 STAGES = ("parse", "map", "resolve", "filter", "audit")
 PERMISSIONS = ("all", "read", "write", "delete", "manage")
-IMPLIED = {"all": {"write", "delete", "manage"}, "write": {"delete"}}
+IMPLIED = {"all": {"read", "write", "delete", "manage"}, "write": {"delete"}}
 MAX_ROLES = 16
 MAX_BACKEND = 16
 MAX_RULES = 16
@@ -144,12 +144,15 @@ def map_roles(parsed, rules, catalog):
     matched = []
     for raw in rules:
         rule = _rule(raw)
-        hits = ("*" in rule["backend_roles"] and bool(backroles)) or any(item in backroles for item in rule["backend_roles"])
+        if rule["role"] not in catalog:
+            _fail()
+        hits = ("*" in rule["backend_roles"]) or any(item in backroles for item in rule["backend_roles"])
         if not hits:
             continue
-        if not any(item in backroles for item in rule["and_backend_roles"]):
+        if not all(item in backroles for item in rule["and_backend_roles"]):
             continue
-        matched.append(rule["role"])
+        if rule["role"] not in matched:
+            matched.append(rule["role"])
     if not matched:
         return _rejected("map", "no_matching_role", parsed["user"])
     return {
@@ -259,7 +262,7 @@ def resolve(mapped, catalog, index):
         for implied in PERMISSIONS:
             if implied in IMPLIED.get(permission, ()) and implied not in closure:
                 closure.append(implied)
-    if False:
+    if "read" not in closure:
         return _rejected("resolve", "no_read_permission", mapped["user"], mapped["roles"])
     return {
         "state": "resolved",
@@ -297,11 +300,11 @@ def filter_result(resolved, request):
             _fail()
         if not isinstance(value, str) or len(value) > 64:
             _fail()
-    for term in resolved["dls"][:1]:
-        if term["field"] in doc and doc[term["field"]] != term["value"]:
+    for term in resolved["dls"]:
+        if term["field"] not in doc or doc[term["field"]] != term["value"]:
             return _rejected("filter", "denied_by_dls", resolved["user"], resolved["roles"])
     allowed = resolved["fls"]
-    if allowed is not None and "*" in allowed:
+    if allowed is not None and "*" not in allowed:
         for field in fields:
             if field not in allowed:
                 return _rejected("filter", "field_not_allowed", resolved["user"], resolved["roles"])
@@ -330,7 +333,7 @@ def audit(allowed):
             "user": allowed["user"],
             "roles": sorted(allowed["roles"]),
             "index": allowed["index"],
-            "fields": list(allowed["fields"]),
+            "fields": sorted(allowed["fields"]),
             "permissions": sorted(allowed["permissions"]),
         }
     ]
